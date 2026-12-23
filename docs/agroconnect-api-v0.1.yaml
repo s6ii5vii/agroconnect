@@ -1,0 +1,957 @@
+openapi: 3.1.0
+info:
+  title: AgroConnect API
+  version: 0.1.0-draft
+  summary: Direct farm-to-buyer marketplace for Ghanaian smallholder farmers.
+  description: |
+    Draft API contract for Milestone 3 (CPEN 421, Group 5). Contract-first (ADR-003).
+
+    Conventions
+    - All paths are versioned under /v1. Breaking changes go to /v2.
+    - JSON bodies, gzip, snake_case field names.
+    - Authentication: `Authorization: Bearer <access_token>` (ADR-005).
+    - Lists use cursor pagination: `limit` (max 50) and `cursor`; responses return `next_cursor`.
+    - `fields` query parameter returns only the named fields (QR03 data frugality).
+    - GET responses carry an `ETag`; send `If-None-Match` to get `304 Not Modified`.
+    - Every POST that creates something takes an `Idempotency-Key` header (ADR-008).
+    - PATCH requires `If-Match: <ETag>`; a stale ETag returns `412 Precondition Failed`.
+    - Errors use RFC 9457 `application/problem+json` with a stable `code`.
+    - Money is an integer number of pesewas (GHS 1 = 100 pesewas). Times are ISO 8601 UTC.
+    - Contact details are never part of a listing. They are only returned by
+      `GET /v1/interests/{id}/contact` after the farmer accepts (ADR-007, QR06).
+    - Exact farm coordinates are never returned; results give district and a rounded distance.
+servers:
+  - url: https://api.agroconnect.app
+    description: Production (placeholder)
+  - url: http://localhost:3000
+    description: Local development
+tags:
+  - name: Auth
+  - name: Profile
+  - name: Reference
+  - name: Listings
+  - name: Interests
+  - name: Admin
+  - name: Channels
+  - name: System
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/auth/otp/request:
+    post:
+      tags: [Auth]
+      summary: Send a 6-digit one-time code by SMS
+      description: Rate limited to 3 codes per number per 15 minutes and 10 per IP per hour (threat T9).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone: { $ref: '#/components/schemas/Phone' }
+                captcha_token: { type: string, description: Required from the web app after 2 requests. }
+      responses:
+        '202':
+          description: Code sent (the response is the same whether or not the number has an account).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  expires_in_s: { type: integer, example: 300 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /v1/auth/otp/verify:
+    post:
+      tags: [Auth]
+      summary: Exchange the code for tokens; creates the account on first login
+      description: A code is valid for 5 minutes. After 5 wrong attempts the number is locked for 15 minutes (threat T1).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code]
+              properties:
+                phone: { $ref: '#/components/schemas/Phone' }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+                role: { $ref: '#/components/schemas/Role', description: Only used when the account is new. }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '423':
+          description: Too many wrong codes; number locked for a while.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /v1/auth/token/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate the access and refresh tokens
+      description: Each refresh token works once. Reusing an old one revokes every token of that user.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200':
+          description: New token pair
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current refresh token
+      responses:
+        '204': { description: Logged out }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/me:
+    get:
+      tags: [Profile]
+      summary: Own profile
+      responses:
+        '200':
+          description: Profile
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Profile]
+      summary: Update own profile
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserUpdate' }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+
+  /v1/me/devices:
+    post:
+      tags: [Profile]
+      summary: Register a push-notification token for this device
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [push_token, platform]
+              properties:
+                push_token: { type: string }
+                platform: { type: string, enum: [android, ios, web] }
+      responses:
+        '204': { description: Registered }
+
+  /v1/crops:
+    get:
+      tags: [Reference]
+      summary: Crop list with local names
+      security: []
+      responses:
+        '200':
+          description: Crops (cache for 24 h)
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Crop' }
+        '304': { description: Not modified }
+
+  /v1/regions:
+    get:
+      tags: [Reference]
+      summary: Regions and districts of Ghana
+      security: []
+      responses:
+        '200':
+          description: Regions with districts (cache for 24 h)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Region' }
+
+  /v1/listings:
+    post:
+      tags: [Listings]
+      summary: Create a listing (farmer)
+      description: |
+        The client generates the listing `id` (UUID) so that an offline draft keeps the same
+        identity after sync. Sending the same Idempotency-Key again returns the first result.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ListingCreate' }
+      responses:
+        '201':
+          description: Created
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Listing' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: The Idempotency-Key was already used with a different body.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    get:
+      tags: [Listings]
+      summary: Search active listings (verified buyer)
+      description: |
+        Only active listings whose availability window has not ended are returned (QR05).
+        Target: p95 response under 3 s with realistic data (QR01).
+      parameters:
+        - { name: crop, in: query, schema: { type: string }, example: tomato, description: Crop code from /v1/crops }
+        - { name: region, in: query, schema: { type: string }, example: ashanti }
+        - { name: district, in: query, schema: { type: string } }
+        - name: near
+          in: query
+          description: 'Buyer position as "lat,lng". Used with radius_km.'
+          schema: { type: string, pattern: '^-?[0-9.]+,-?[0-9.]+$' }
+          example: '6.69,-1.62'
+        - { name: radius_km, in: query, schema: { type: integer, minimum: 1, maximum: 300, default: 50 } }
+        - { name: available_from, in: query, schema: { type: string, format: date } }
+        - { name: available_to, in: query, schema: { type: string, format: date } }
+        - { name: min_quantity_kg, in: query, schema: { type: integer, minimum: 1 } }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [distance, price, newest, available_soonest], default: distance }
+        - $ref: '#/components/parameters/Fields'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ListingSummary' }
+                  next_cursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /v1/listings/{listing_id}:
+    parameters:
+      - $ref: '#/components/parameters/ListingId'
+    get:
+      tags: [Listings]
+      summary: Listing detail (never contains contact details)
+      parameters:
+        - $ref: '#/components/parameters/Fields'
+      responses:
+        '200':
+          description: Listing
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Listing' }
+        '304': { description: Not modified }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Listings]
+      summary: Edit a listing (owner)
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ListingUpdate' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Listing' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Listing is sold, expired or withdrawn and can no longer be edited.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+    delete:
+      tags: [Listings]
+      summary: Withdraw a listing (owner)
+      responses:
+        '204': { description: Withdrawn }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/listings/{listing_id}/sold:
+    parameters:
+      - $ref: '#/components/parameters/ListingId'
+    post:
+      tags: [Listings]
+      summary: Mark a listing as sold (owner); it leaves search at once
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Marked as sold
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Listing' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/listings/{listing_id}/photos:
+    parameters:
+      - $ref: '#/components/parameters/ListingId'
+    post:
+      tags: [Listings]
+      summary: Get a short-lived upload URL for one photo (owner)
+      description: The app compresses the photo to at most 150 KB before uploading (QR03). Max 3 photos per listing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content_type, size_bytes]
+              properties:
+                content_type: { type: string, enum: [image/jpeg, image/webp] }
+                size_bytes: { type: integer, maximum: 153600 }
+      responses:
+        '201':
+          description: Upload URL valid for 10 minutes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  photo_id: { type: string, format: uuid }
+                  upload_url: { type: string, format: uri }
+                  expires_at: { type: string, format: date-time }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/me/listings:
+    get:
+      tags: [Listings]
+      summary: Own listings, including changes since the last sync (farmer)
+      parameters:
+        - name: updated_since
+          in: query
+          description: Only listings changed after this time (offline delta sync, ADR-008).
+          schema: { type: string, format: date-time }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/ListingStatus' }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Own listings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Listing' }
+                  next_cursor: { type: [string, 'null'] }
+                  server_time: { type: string, format: date-time, description: Use as the next updated_since. }
+
+  /v1/listings/{listing_id}/interests:
+    parameters:
+      - $ref: '#/components/parameters/ListingId'
+    post:
+      tags: [Interests]
+      summary: Express interest in a listing (verified buyer)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InterestCreate' }
+      responses:
+        '201':
+          description: Interest created with status pending. Contains no contact details.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Interest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Listing is no longer active, or this buyer already has a pending interest on it.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /v1/me/interests:
+    get:
+      tags: [Interests]
+      summary: Interests I sent (buyer) or received (farmer)
+      parameters:
+        - name: direction
+          in: query
+          schema: { type: string, enum: [sent, received] }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/InterestStatus' }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Interests
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Interest' }
+                  next_cursor: { type: [string, 'null'] }
+
+  /v1/interests/{interest_id}/accept:
+    parameters:
+      - $ref: '#/components/parameters/InterestId'
+    post:
+      tags: [Interests]
+      summary: Accept an interest (listing owner); unlocks contact for both parties
+      responses:
+        '200':
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Interest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Interest is not pending.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /v1/interests/{interest_id}/decline:
+    parameters:
+      - $ref: '#/components/parameters/InterestId'
+    post:
+      tags: [Interests]
+      summary: Decline an interest (listing owner)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Declined
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Interest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/interests/{interest_id}/withdraw:
+    parameters:
+      - $ref: '#/components/parameters/InterestId'
+    post:
+      tags: [Interests]
+      summary: Withdraw a pending interest (buyer who sent it)
+      responses:
+        '200':
+          description: Withdrawn
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Interest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/interests/{interest_id}/contact:
+    parameters:
+      - $ref: '#/components/parameters/InterestId'
+    get:
+      tags: [Interests]
+      summary: Contact details of the other party (only after acceptance)
+      description: Returns 403 with code `contact_not_shared` unless the interest is accepted. Each read is written to the audit log.
+      responses:
+        '200':
+          description: Contact details
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contact' }
+        '403':
+          description: Not a party to this interest, or the interest is not accepted.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example:
+                type: https://agroconnect.app/errors/contact-not-shared
+                title: Contact not shared yet
+                status: 403
+                code: contact_not_shared
+
+  /v1/admin/buyers:
+    get:
+      tags: [Admin]
+      summary: Buyers waiting for verification (admin)
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, verified, rejected], default: pending }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Buyers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+                  next_cursor: { type: [string, 'null'] }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/admin/buyers/{user_id}/verify:
+    parameters:
+      - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Admin]
+      summary: Approve or reject a buyer (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [verified, rejected] }
+                note: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Updated buyer
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/admin/listings/{listing_id}/hide:
+    parameters:
+      - $ref: '#/components/parameters/ListingId'
+    post:
+      tags: [Admin]
+      summary: Hide a reported listing (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '204': { description: Hidden }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/channels/ussd:
+    post:
+      tags: [Channels]
+      summary: USSD session callback from the SMS/USSD gateway
+      description: Request must carry a valid HMAC signature and come from the gateway's IP range (threat T4). Replies are plain text menus.
+      security:
+        - gatewaySignature: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [sessionId, phoneNumber, text]
+              properties:
+                sessionId: { type: string }
+                serviceCode: { type: string, example: '*920*55#' }
+                phoneNumber: { type: string }
+                text: { type: string, description: 'Menu choices so far, joined by "*"' }
+      responses:
+        '200':
+          description: 'Text starting with "CON " (continue) or "END " (finish)'
+          content:
+            text/plain:
+              schema: { type: string }
+              example: "CON AgroConnect\n1. Sell produce\n2. My listings\n3. Offers"
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/channels/sms:
+    post:
+      tags: [Channels]
+      summary: Inbound SMS command from the gateway (e.g. "SOLD 4821")
+      security:
+        - gatewaySignature: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [from, text]
+              properties:
+                from: { type: string }
+                text: { type: string }
+                date: { type: string }
+      responses:
+        '204': { description: Accepted for processing }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/health:
+    get:
+      tags: [System]
+      summary: Liveness and readiness check
+      security: []
+      responses:
+        '200':
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  db: { type: string, example: ok }
+        '503': { description: Not ready }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token, valid 15 minutes. Carries user id and role.
+    gatewaySignature:
+      type: apiKey
+      in: header
+      name: X-AgroConnect-Signature
+      description: HMAC-SHA256 of the raw body with a shared secret, plus X-AgroConnect-Timestamp (rejected if older than 5 min).
+
+  headers:
+    ETag:
+      description: Version tag of the resource.
+      schema: { type: string }
+
+  parameters:
+    ListingId:
+      name: listing_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    InterestId:
+      name: interest_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique per logical operation (UUID). Kept for 48 hours.
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      schema: { type: string }
+    Fields:
+      name: fields
+      in: query
+      description: Comma-separated list of fields to return.
+      schema: { type: string }
+      example: id,crop,quantity_kg,price_pesewas_per_kg
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Signed in but not allowed (wrong role, not the owner, or buyer not verified)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Not found
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PreconditionFailed:
+      description: The resource changed since your ETag; fetch it again.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Rate limit reached
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Phone:
+      type: string
+      description: Ghana number in E.164 format.
+      pattern: '^\+233[0-9]{9}$'
+      example: '+233241234567'
+    Role:
+      type: string
+      enum: [farmer, buyer, admin]
+    Language:
+      type: string
+      enum: [en, tw, ee, dag, gaa]
+      description: English, Twi, Ewe, Dagbani, Ga
+    TokenPair:
+      type: object
+      required: [access_token, refresh_token, expires_in_s]
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        expires_in_s: { type: integer, example: 900 }
+        user: { $ref: '#/components/schemas/User' }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        role: { $ref: '#/components/schemas/Role' }
+        display_name: { type: string, example: Akosua Mensah }
+        language: { $ref: '#/components/schemas/Language' }
+        region: { type: string, example: ashanti }
+        district: { type: string, example: ejura-sekyedumase }
+        buyer_business_name: { type: [string, 'null'] }
+        buyer_verification: { type: [string, 'null'], enum: [pending, verified, rejected, null] }
+        created_at: { type: string, format: date-time }
+      description: The phone number is not part of this object except on the owner's own /v1/me response.
+    UserUpdate:
+      type: object
+      properties:
+        display_name: { type: string, maxLength: 60 }
+        language: { $ref: '#/components/schemas/Language' }
+        region: { type: string }
+        district: { type: string }
+        buyer_business_name: { type: string, maxLength: 120 }
+    Crop:
+      type: object
+      properties:
+        code: { type: string, example: tomato }
+        name_en: { type: string, example: Tomato }
+        local_names:
+          type: object
+          additionalProperties: { type: string }
+          example: { tw: Ntoosi }
+        unit: { type: string, enum: [kg, crate, bag, tuber, bunch], example: crate }
+        perishable_days: { type: integer, example: 7 }
+    Region:
+      type: object
+      properties:
+        code: { type: string, example: ashanti }
+        name: { type: string, example: Ashanti }
+        districts:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+    ListingStatus:
+      type: string
+      enum: [active, sold, expired, withdrawn, hidden]
+    Location:
+      type: object
+      required: [lat, lng]
+      description: Exact point. Accepted on create/update only; never returned to other users.
+      properties:
+        lat: { type: number, minimum: 4.5, maximum: 11.2 }
+        lng: { type: number, minimum: -3.3, maximum: 1.2 }
+    ListingCreate:
+      type: object
+      required: [id, crop, quantity_kg, price_pesewas_per_kg, available_from, available_to, location]
+      properties:
+        id: { type: string, format: uuid, description: Generated on the phone. }
+        crop: { type: string, example: tomato }
+        quantity_kg: { type: integer, minimum: 1, example: 400 }
+        price_pesewas_per_kg: { type: integer, minimum: 1, example: 450 }
+        quality_grade: { type: string, enum: [A, B, C], default: B }
+        available_from: { type: string, format: date }
+        available_to: { type: string, format: date, description: Listing expires after this day (QR05). }
+        location: { $ref: '#/components/schemas/Location' }
+        description: { type: string, maxLength: 300 }
+        voice_note_id: { type: [string, 'null'], format: uuid, description: Optional recorded description (QR04). }
+        created_offline_at: { type: [string, 'null'], format: date-time }
+    ListingUpdate:
+      type: object
+      properties:
+        quantity_kg: { type: integer, minimum: 1 }
+        price_pesewas_per_kg: { type: integer, minimum: 1 }
+        quality_grade: { type: string, enum: [A, B, C] }
+        available_from: { type: string, format: date }
+        available_to: { type: string, format: date }
+        description: { type: string, maxLength: 300 }
+    ListingSummary:
+      type: object
+      description: Search result. Contains no phone number and no exact location (ADR-007).
+      properties:
+        id: { type: string, format: uuid }
+        crop: { type: string }
+        quantity_kg: { type: integer }
+        price_pesewas_per_kg: { type: integer }
+        quality_grade: { type: string }
+        available_from: { type: string, format: date }
+        available_to: { type: string, format: date }
+        region: { type: string }
+        district: { type: string, example: Ejura-Sekyedumase }
+        distance_km: { type: [integer, 'null'], description: Rounded to whole km. }
+        thumbnail_url: { type: [string, 'null'], format: uri }
+        farmer:
+          type: object
+          properties:
+            display_name: { type: string, example: Akosua M., description: First name and initial only. }
+            verified_phone: { type: boolean }
+            completed_sales: { type: integer }
+    Listing:
+      allOf:
+        - $ref: '#/components/schemas/ListingSummary'
+        - type: object
+          properties:
+            status: { $ref: '#/components/schemas/ListingStatus' }
+            description: { type: string }
+            photo_urls:
+              type: array
+              items: { type: string, format: uri }
+            owner_id: { type: string, format: uuid }
+            pending_interests: { type: integer, description: Only visible to the owner. }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    InterestStatus:
+      type: string
+      enum: [pending, accepted, declined, withdrawn, expired]
+    InterestCreate:
+      type: object
+      required: [quantity_kg]
+      properties:
+        quantity_kg: { type: integer, minimum: 1, example: 200 }
+        offered_price_pesewas_per_kg: { type: [integer, 'null'], minimum: 1, example: 420 }
+        pickup_date: { type: [string, 'null'], format: date }
+        message: { type: string, maxLength: 300 }
+    Interest:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        listing_id: { type: string, format: uuid }
+        buyer:
+          type: object
+          properties:
+            display_name: { type: string }
+            business_name: { type: [string, 'null'] }
+            verified: { type: boolean }
+        quantity_kg: { type: integer }
+        offered_price_pesewas_per_kg: { type: [integer, 'null'] }
+        pickup_date: { type: [string, 'null'], format: date }
+        message: { type: string }
+        status: { $ref: '#/components/schemas/InterestStatus' }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: [string, 'null'], format: date-time }
+    Contact:
+      type: object
+      required: [interest_id, phone]
+      properties:
+        interest_id: { type: string, format: uuid }
+        name: { type: string }
+        phone: { $ref: '#/components/schemas/Phone' }
+        pickup_point:
+          type: [object, 'null']
+          description: Exact location, shared only with the accepted buyer.
+          properties:
+            lat: { type: number }
+            lng: { type: number }
+            directions: { type: string }
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        code:
+          type: string
+          description: Stable machine-readable code.
+          example: contact_not_shared
+        errors:
+          type: array
+          description: Field-level validation errors.
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }

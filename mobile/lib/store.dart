@@ -1,0 +1,63 @@
+import 'dart:convert';
+import 'package:sqflite_common/sqlite_api.dart';
+
+/// Everything the farmer can see offline lives here (ADR-008).
+class Store {
+  Store._(this._db);
+  final Database _db;
+
+  static Future<Store> open(DatabaseFactory factory, String path) async {
+    final db = await factory.openDatabase(path, options: OpenDatabaseOptions(version: 1, onCreate: (db, _) async {
+      await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+      await db.execute('CREATE TABLE listings (id TEXT PRIMARY KEY, json TEXT NOT NULL)');
+      await db.execute('''CREATE TABLE outbox (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL, json TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, error TEXT, created_at INTEGER NOT NULL)''');
+    }));
+    return Store._(db);
+  }
+
+  Future<String?> get(String k) async {
+    final r = await _db.query('kv', where: 'k = ?', whereArgs: [k]);
+    return r.isEmpty ? null : r.first['v'] as String;
+  }
+  Future<void> set(String k, String? v) => v == null
+      ? _db.delete('kv', where: 'k = ?', whereArgs: [k])
+      : _db.insert('kv', {'k': k, 'v': v}, conflictAlgorithm: ConflictAlgorithm.replace);
+
+  Future<void> addDraft(Map<String, dynamic> draft, String key) => _db.insert('outbox', {
+        'id': draft['id'], 'idempotency_key': key, 'json': jsonEncode(draft), 'created_at': DateTime.now().millisecondsSinceEpoch,
+      });
+  Future<List<Draft>> drafts() async => (await _db.query('outbox', orderBy: 'created_at')).map(Draft.new).toList();
+  Future<void> retryLater(String id, int attempts, int nextAt) =>
+      _db.update('outbox', {'attempts': attempts, 'next_at': nextAt}, where: 'id = ?', whereArgs: [id]);
+  Future<void> refused(String id, String error) => _db.update('outbox', {'error': error}, where: 'id = ?', whereArgs: [id]);
+  Future<void> removeDraft(String id) => _db.delete('outbox', where: 'id = ?', whereArgs: [id]);
+  Future<void> sendNow() => _db.update('outbox', {'next_at': 0});
+
+  /// The draft leaves the outbox in the same transaction that saves the server copy.
+  Future<void> draftSent(Map<String, dynamic> listing) => _db.transaction((t) async {
+        await t.delete('outbox', where: 'id = ?', whereArgs: [listing['id']]);
+        await t.insert('listings', {'id': listing['id'], 'json': jsonEncode(listing)}, conflictAlgorithm: ConflictAlgorithm.replace);
+      });
+  Future<void> saveListings(Iterable<Map<String, dynamic>> rows) => _db.transaction((t) async {
+        for (final l in rows) {
+          await t.insert('listings', {'id': l['id'], 'json': jsonEncode(l)}, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      });
+  Future<List<Map<String, dynamic>>> listings() async {
+    final rows = (await _db.query('listings')).map((r) => jsonDecode(r['json'] as String) as Map<String, dynamic>).toList();
+    return rows..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
+  }
+  Future<void> clear() => _db.transaction((t) async { for (final x in ['kv', 'listings', 'outbox']) { await t.delete(x); } });
+  Future<void> close() => _db.close();
+}
+
+class Draft {
+  Draft(Map<String, Object?> r)
+      : id = r['id'] as String, key = r['idempotency_key'] as String, attempts = r['attempts'] as int,
+        nextAt = r['next_at'] as int, error = r['error'] as String?, body = jsonDecode(r['json'] as String) as Map<String, dynamic>;
+  final String id, key;
+  final int attempts, nextAt;
+  final String? error;
+  final Map<String, dynamic> body;
+}
