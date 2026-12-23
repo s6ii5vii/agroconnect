@@ -52,7 +52,7 @@ export class InterestsService {
     const listings = await this.listings.summaries(rows.map((r) => r.listing_id));
     return paged(rows.map(({ buyer_id, farmer_id, ...i }) => {
       const b = buyers.get(buyer_id);
-      return { ...i, listing: listings.get(i.listing_id), buyer: { display_name: b?.display_name, business_name: b?.buyer_business_name, verified: b?.buyer_verification === 'verified' } };
+      return { ...i, listing: listings.get(i.listing_id), buyer: { display_name: b?.display_name, business_name: b?.buyer_business_name, photo_id: b?.photo_id ?? null, verified: b?.buyer_verification === 'verified' } };
     }), limit, offset);
   }
 

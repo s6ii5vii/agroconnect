@@ -1,3 +1,4 @@
+import './demo.js'; // first: it sets defaults the other files read
 import { createApp } from './app.js';
 import { Db } from './db.js';
 import { seed } from './seed.js';

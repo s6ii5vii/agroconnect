@@ -1,0 +1,106 @@
+{
+  "measured_at": "2026-12-23T12:49:05.681Z",
+  "listings": 50000,
+  "database": "PGlite (PostgreSQL 19.0 (PGlite 0.6.4) on wasm32-unknown-emscripten, compiled by emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.13 (e13ee988ce3d87a738dd8f3661d02223308c412a), 32-bit)",
+  "machine": {
+    "cpu": "AMD Ryzen 5 5600U with Radeon Graphics",
+    "threads": 12,
+    "ram_gb": 7,
+    "node": "v24.22.1"
+  },
+  "target_ms": 3000,
+  "pass": true,
+  "results": [
+    {
+      "kind": "crop + region + dates (QR01)",
+      "buyers": 1,
+      "requests": 100,
+      "errors": 0,
+      "empty": 0,
+      "p50_ms": 11,
+      "p95_ms": 13,
+      "max_ms": 15,
+      "per_second": 88.6,
+      "largest_reply_kb": 9.5,
+      "largest_reply_gzip_kb": 1.3
+    },
+    {
+      "kind": "crop + distance + dates",
+      "buyers": 1,
+      "requests": 100,
+      "errors": 0,
+      "empty": 0,
+      "p50_ms": 15,
+      "p95_ms": 30,
+      "max_ms": 34,
+      "per_second": 56,
+      "largest_reply_kb": 9.5,
+      "largest_reply_gzip_kb": 1.4
+    },
+    {
+      "kind": "cheapest of one crop",
+      "buyers": 1,
+      "requests": 100,
+      "errors": 0,
+      "empty": 0,
+      "p50_ms": 17,
+      "p95_ms": 17,
+      "max_ms": 18,
+      "per_second": 60,
+      "largest_reply_kb": 9.4,
+      "largest_reply_gzip_kb": 1.4
+    },
+    {
+      "kind": "no filters, newest first",
+      "buyers": 1,
+      "requests": 100,
+      "errors": 0,
+      "empty": 0,
+      "p50_ms": 6,
+      "p95_ms": 8,
+      "max_ms": 13,
+      "per_second": 154.8,
+      "largest_reply_kb": 9.4,
+      "largest_reply_gzip_kb": 1.4
+    },
+    {
+      "kind": "mixed",
+      "buyers": 10,
+      "requests": 300,
+      "errors": 0,
+      "empty": 0,
+      "p50_ms": 119,
+      "p95_ms": 164,
+      "max_ms": 208,
+      "per_second": 81.6,
+      "largest_reply_kb": 9.5,
+      "largest_reply_gzip_kb": 1.3
+    },
+    {
+      "kind": "mixed",
+      "buyers": 25,
+      "requests": 300,
+      "errors": 0,
+      "empty": 0,
+      "p50_ms": 293,
+      "p95_ms": 350,
+      "max_ms": 390,
+      "per_second": 84.5,
+      "largest_reply_kb": 9.5,
+      "largest_reply_gzip_kb": 1.3
+    },
+    {
+      "kind": "mixed",
+      "buyers": 50,
+      "requests": 300,
+      "errors": 0,
+      "empty": 0,
+      "p50_ms": 581,
+      "p95_ms": 644,
+      "max_ms": 668,
+      "per_second": 83.2,
+      "largest_reply_kb": 9.5,
+      "largest_reply_gzip_kb": 1.3
+    }
+  ]
+}

@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS identity.users (
   consented_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE identity.users ADD COLUMN IF NOT EXISTS photo_id uuid;
+CREATE TABLE IF NOT EXISTS identity.photos (
+  user_id uuid PRIMARY KEY REFERENCES identity.users(id) ON DELETE CASCADE,
+  id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(), jpeg bytea NOT NULL
+);
 CREATE TABLE IF NOT EXISTS identity.otp_codes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone text NOT NULL, ip text NOT NULL, code_hash text NOT NULL,
@@ -57,7 +62,16 @@ CREATE TABLE IF NOT EXISTS listings.listings (
 );
 CREATE INDEX IF NOT EXISTS listings_geo ON listings.listings USING gist (location);
 CREATE INDEX IF NOT EXISTS listings_search ON listings.listings (crop, status, available_to);
+-- The unfiltered 'newest first' page is what every buyer opens (docs/measurements).
+CREATE INDEX IF NOT EXISTS listings_newest ON listings.listings (created_at DESC, id) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS listings_owner ON listings.listings (owner_id, updated_at);
+ALTER TABLE listings.listings ADD COLUMN IF NOT EXISTS photo_id uuid;
+ALTER TABLE listings.listings ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+CREATE TABLE IF NOT EXISTS listings.photos (
+  listing_id uuid PRIMARY KEY REFERENCES listings.listings(id) ON DELETE CASCADE,
+  id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  full_jpeg bytea NOT NULL, thumb_jpeg bytea NOT NULL
+);
 CREATE TABLE IF NOT EXISTS listings.idempotency (
   user_id uuid NOT NULL, key uuid NOT NULL,
   body_hash text NOT NULL, response jsonb NOT NULL,

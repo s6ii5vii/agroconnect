@@ -6,7 +6,7 @@ import { Db } from './db.js';
 import { REGIONS } from './reference.js';
 
 const phone = z.string().regex(/^\+233[0-9]{9}$/, 'Use a Ghana number like +233241234567');
-const PUBLIC = 'id, role, display_name, language, region, district, buyer_business_name, buyer_verification, created_at';
+const PUBLIC = 'id, role, display_name, language, region, district, buyer_business_name, buyer_verification, photo_id, created_at';
 const same = (a: string, b: string) => timingSafeEqual(Buffer.from(sha(a)), Buffer.from(sha(b)));
 
 @Injectable()
@@ -17,7 +17,7 @@ export class IdentityService {
     const [n] = await this.db.query(`SELECT
       (SELECT count(*)::int FROM identity.otp_codes WHERE phone=$1 AND created_at > now() - interval '15 minutes') AS phone,
       (SELECT count(*)::int FROM identity.otp_codes WHERE ip=$2 AND created_at > now() - interval '1 hour') AS ip`, [num, ip]);
-    if (n.phone >= 3 || n.ip >= config.otpPerIpPerHour) throw new Problem(429, 'too_many_codes', 'Too many codes requested. Try again later.');
+    if (n.phone >= config.otpPerPhone || n.ip >= config.otpPerIpPerHour) throw new Problem(429, 'too_many_codes', 'Too many codes requested. Try again later.');
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     await this.db.query('INSERT INTO identity.otp_codes (phone, ip, code_hash) VALUES ($1,$2,$3)', [num, ip, sha(num + code)]);
     // No SMS provider is connected yet, so outside production the code comes back in the reply.
@@ -84,9 +84,23 @@ export class IdentityService {
   }
   async update(id: string, b: z.output<typeof profileBody>) {
     await this.db.query(`UPDATE identity.users SET display_name=coalesce($2,display_name), language=coalesce($3,language),
-      region=coalesce($4,region), district=coalesce($5,district), buyer_business_name=coalesce($6,buyer_business_name) WHERE id=$1`,
+      region=coalesce($4,region), district=coalesce($5,district), buyer_business_name=CASE WHEN buyer_verification='verified' THEN buyer_business_name ELSE coalesce($6,buyer_business_name) END WHERE id=$1`,
       [id, b.display_name, b.language, b.region, b.district, b.buyer_business_name].map((v) => v ?? null));
     return this.me(id);
+  }
+
+  async setPhoto(id: string, jpeg: Buffer | null) {
+    await this.db.tx(async (sql) => {
+      const [p] = jpeg
+        ? await sql.query('INSERT INTO identity.photos (user_id, jpeg) VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET id=gen_random_uuid(), jpeg=$2 RETURNING id', [id, jpeg])
+        : (await sql.query('DELETE FROM identity.photos WHERE user_id=$1', [id]), []);
+      await sql.query('UPDATE identity.users SET photo_id=$2 WHERE id=$1', [id, p?.id ?? null]);
+    });
+    return this.me(id);
+  }
+  async photo(id: string) {
+    const [p] = await this.db.query('SELECT jpeg FROM identity.photos WHERE id=$1', [id]);
+    return p?.jpeg as Uint8Array | undefined;
   }
 
   // --- Used by the other modules ---

@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'store.dart';
 
 class Offline implements Exception {}
 class ApiError implements Exception {
-  ApiError(this.status, this.message);
+  ApiError(this.status, this.message, [this.code]);
   final int status;
+  final String? code;
   final String message;
   @override
   String toString() => message;
@@ -24,12 +26,15 @@ class Api {
     final r = http.Request(method, Uri.parse('$base/v1$path'));
     if (_access != null) r.headers['authorization'] = 'Bearer $_access';
     if (key != null) r.headers['idempotency-key'] = key;
-    if (body != null) {
+    if (body is Uint8List) {
+      r.headers['content-type'] = 'image/jpeg';
+      r.bodyBytes = body;
+    } else if (body != null) {
       r.headers['content-type'] = 'application/json';
       r.body = jsonEncode(body);
     }
     try {
-      return await http.Response.fromStream(await _http.send(r)).timeout(const Duration(seconds: 15));
+      return await http.Response.fromStream(await _http.send(r)).timeout(Duration(seconds: body is Uint8List ? 60 : 15));
     } on http.ClientException { throw Offline(); } on TimeoutException { throw Offline(); }
   }
 
@@ -42,7 +47,7 @@ class Api {
     try { data = text.isEmpty ? null : jsonDecode(text); } on FormatException { throw ApiError(502, 'The server sent an unexpected reply'); }
     if (r.statusCode < 300) return data;
     final errors = data is Map ? data['errors'] as List? : null;
-    throw ApiError(r.statusCode, errors?.firstOrNull?['message'] ?? (data is Map ? data['title'] : null) ?? 'Something went wrong');
+    throw ApiError(r.statusCode, errors?.firstOrNull?['message'] ?? (data is Map ? data['title'] : null) ?? 'Something went wrong', data is Map ? data['code'] as String? : null);
   }
 
   /// Shared by all waiting calls: a refresh token works only once.
@@ -57,6 +62,8 @@ class Api {
     _access = t['access_token'];
     await store.set('refresh', t['refresh_token']);
   }
+  String photoUrl(String id, {bool small = false}) => '$base/v1/photos/$id${small ? '?size=small' : ''}';
+
   Future<void> signOut() async {
     try { await call('POST', '/auth/logout', body: {}); } catch (_) {/* still sign out on this phone */}
     _access = null;

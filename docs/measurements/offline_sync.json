@@ -1,0 +1,49 @@
+{
+  "measured_at": "2026-12-23T12:50:35.803581Z",
+  "target": "every draft on the server exactly once",
+  "pass": true,
+  "results": [
+    {
+      "loss_each_way": 0.0,
+      "drafts": 200,
+      "requests_sent": 200,
+      "lost_before_server": 0,
+      "saved_but_reply_lost": 0,
+      "app_restarts": 0,
+      "on_server": 200,
+      "missing": 0,
+      "duplicates": 0,
+      "extra": 0,
+      "still_waiting": 0,
+      "seconds": 6.359
+    },
+    {
+      "loss_each_way": 0.3,
+      "drafts": 200,
+      "requests_sent": 426,
+      "lost_before_server": 124,
+      "saved_but_reply_lost": 102,
+      "app_restarts": 9,
+      "on_server": 200,
+      "missing": 0,
+      "duplicates": 0,
+      "extra": 0,
+      "still_waiting": 0,
+      "seconds": 12.405
+    },
+    {
+      "loss_each_way": 0.6,
+      "drafts": 200,
+      "requests_sent": 1279,
+      "lost_before_server": 793,
+      "saved_but_reply_lost": 286,
+      "app_restarts": 43,
+      "on_server": 200,
+      "missing": 0,
+      "duplicates": 0,
+      "extra": 0,
+      "still_waiting": 0,
+      "seconds": 31.7
+    }
+  ]
+}

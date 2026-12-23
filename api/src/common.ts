@@ -48,6 +48,7 @@ export const config = {
   jwtSecret: secret('JWT_SECRET', randomBytes(32).toString('hex')),
   adminSecondFactor: secret('ADMIN_SECOND_FACTOR', 'demo-admin'),
   otpPerIpPerHour: Number(process.env.OTP_IP_LIMIT ?? 10),
+  otpPerPhone: Number(process.env.OTP_PHONE_LIMIT ?? 3),
 };
 
 export type Role = 'farmer' | 'buyer' | 'admin';
