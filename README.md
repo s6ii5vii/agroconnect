@@ -1,6 +1,24 @@
 # AgroConnect
 
-A direct farm-to-buyer marketplace for Ghana. CPEN 421 course project.
+A direct farm-to-buyer marketplace for Ghanaian smallholder farmers. Farmers list produce from a mobile app that works offline. Buyers find it on a web app and send an offer. Contact details are shared only after the farmer accepts. Access by SMS/USSD is planned.
+
+Group work for Mobile and Web Software Design and Architecture (CPEN 421).
+
+## Status
+
+Working demo: API, buyer and admin web app, and farmer app. See [Not built yet](#not-built-yet).
+
+## Stack
+
+| Part | Technology |
+|---|---|
+| API | NestJS (TypeScript), Node.js 22 or newer |
+| Database | PostgreSQL with PostGIS (embedded PGlite for the demo) |
+| Farmer app | Flutter |
+| Buyer and admin web app | React 18 with Vite |
+| API contract | REST, OpenAPI 3.1 |
+
+## Folders
 
 | Folder | What it is |
 | --- | --- |

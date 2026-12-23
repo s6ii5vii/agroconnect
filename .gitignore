@@ -1,6 +1,22 @@
+# Dependencies and builds
 node_modules/
 dist/
-api/data/
+build/
+coverage/
+
+# Flutter
+.dart_tool/
+.flutter-plugins-dependencies
+
+# Secrets
 .env
 .env.*
+!.env.example
+
+# Logs, editors, OS
 *.log
+.idea/
+.DS_Store
+Thumbs.db
+
+api/data/
